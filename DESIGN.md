@@ -1,15 +1,16 @@
-# Design notes — future build
+# Design notes
 
-Captured 2026-07-25. This is the intended shape of the real application, distinct from
-the working pipeline prototype in `tools/`.
+Captured 2026-07-25 as the plan for the web app, which has since been built. Kept as the
+record of *why*: the measurements and rejected options behind each decision. Where a
+decision was later changed, a **Superseded** note says what replaced it. `STATUS.md` has
+the current state.
 
 ## Deployment
 
 - **Web UI served from the Unraid server, in Docker.** Not a local desktop app.
-- Needs GPU access for Whisper (`--gpus all` / Unraid's NVIDIA plugin). Confirm the
-  Unraid box has an NVIDIA card — development so far has used the laptop's RTX 3050 Ti.
-  If the server has no GPU, CPU `int8` works but is roughly 10-20x slower; a full-episode
-  scan goes from ~1 minute to ~15.
+- Needs GPU access for Whisper (`--gpus all` / Unraid's NVIDIA plugin). The server has a
+  **GTX 1070/1080** (Pascal). Without a GPU, CPU `int8` works but is roughly 10-20x slower;
+  a full-episode scan goes from ~1 minute to ~15.
 
 ## Library browsing
 
@@ -29,6 +30,10 @@ Scan and list media from the existing shares:
    6-second buckets are acceptable if padded ~1-2s each side. Video does not need the
    word-level precision that audio does, because there is no analogue of "half a
    syllable leaked".
+   **Superseded:** buckets are first shifted by the measured source-to-file offset
+   (`tools/offset.py`, or a manual credits anchor), then snapped outward to detected
+   shot boundaries (`scenes.snap_range`). Cuts are refused when no offset can be
+   trusted.
 4. Archive the original to `toFilter/unfilteredArchive/` so a run can be redone from
    the raw cut.
 5. Write the filtered file **in place** (replacing the library copy).
@@ -56,6 +61,9 @@ Notes that matter:
   is already-decoded lossy audio with little redundancy left.
 - **ffmpeg's `dca` (DTS) and `truehd` encoders are flagged experimental (`X`)**. Do not
   round-trip a library through them.
+  **Superseded for plain DTS:** a measured `dca` round-trip scored 161–172 dB `apsnr` on
+  every channel, which is inaudible, so `same` and `splice` do re-encode plain DTS.
+  `truehd` is still never used.
 - `-c:a copy` **cannot** apply mutes — filtering requires decoding.
 - "Lossless" here means bit-exact to the *decoded* DTS, not to a hypothetical master.
   Since DTS is itself lossy, one decode is unavoidable; FLAC just adds nothing further.
@@ -65,8 +73,9 @@ selection time.** TV shows can re-encode to the source codec (no size increase, 
 audible loss); prized movies get lossless. Single filtered file either way, original
 archived separately.
 
-`--quality same` | `--quality lossless` in `run_filter.py`; the UI should surface this
-as a per-title toggle, defaulting by library (TV → `same`, movies → `lossless`).
+Built as `--quality splice|same|lossless` in `run_filter.py` and an **Audio quality**
+choice in the filter dialog. The default is `splice` everywhere; there is no
+per-library default.
 
 ### Surgical splice — a third mode, measured and viable for lossy sources
 
@@ -96,6 +105,8 @@ Two real constraints found by testing:
    from video. Must be fixed by computing cut points as exact multiples of the codec
    frame duration (10.667 ms for DTS) rather than letting ffmpeg round, and asserting
    the total frame count matches.
+   **Resolved** by splicing on byte offsets in the raw elementary stream, not by
+   timestamp; see `STATUS.md`.
 2. **Does not work for lossless/object sources.** Segment A *does* keep DTS-HD MA
    through a stream copy — but segment B has to be re-encoded and there is no DTS-HD MA
    encoder, so it lands as FLAC, and **a single audio stream cannot change codec
@@ -137,8 +148,11 @@ any filtering** — muting requires decoding to PCM, and there is no encoder to 
 objects back. For those titles the choice is "filtered 7.1 PCM/FLAC" or "unfiltered with
 Atmos", not both. This is a genuine limitation, not an implementation gap.
 
-- The filtered file carries **one audio track**: the filtered audio at **full quality
-  (FLAC, lossless)**. No lossy re-encode, ever.
+- The filtered file carries **one filtered copy of each audio track** at full quality.
+  No extra unfiltered track is added. **Superseded:** this was originally "FLAC only, no
+  lossy re-encode, ever". The codec now follows the quality mode above, and **every**
+  source audio track is filtered, because mapping only `a:0` left a selectable unfiltered
+  track.
 - The unfiltered original is kept as a **separate file** in
   `toFilter/unfilteredArchive/`.
 - **Explicitly rejected: dual-track MKV** (original DTS + filtered FLAC in one
@@ -154,8 +168,8 @@ storage for filtered titles. The user has accepted both.
 
 ## Interactive scan review
 
-The full-episode scan currently reports hits as advisory text. The UI should let the
-user act on each hit:
+**Built.** The review screen shows each scan hit in context with an in-browser clip
+(`/api/clip`) and a mute/skip decision that is remembered per title. The original plan:
 
 - Show the hit **in context**: "...what the **hell** is this..."
 - Yes / no per hit — "hello how are you" is rejected, "what the hell is this" accepted.
@@ -240,6 +254,11 @@ Note: paths need `\` -> `/` and `:` -> `\\:` escaping inside the lavfi graph, an
 ffprobe exits 255 at end-of-stream even on success.
 
 **Automated nudity detection: possible, but keep VidAngel as primary.**
+
+**Built** in `tools/nudity.py` as a review-gated discovery aid, which is what this section
+recommends. The concern below about no ground-truth check was answered by `verify_absent()`:
+after the render it re-scans each join at 4 fps and reports anything still detected. There
+is no UI to approve a detected range yet; see `STATUS.md`.
 
 - NSFW classifiers (NudeNet, CLIP-based) over frames sampled at 1-2 fps, merging
   positive runs into ranges. Technically straightforward.

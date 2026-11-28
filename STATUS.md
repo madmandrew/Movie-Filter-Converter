@@ -1,18 +1,21 @@
 # Status / handoff
 
-Last updated **2026-07-27**. Read this first when picking the project back up.
-See also `CLAUDE.md` (working in the code) and `DESIGN.md` (the intended future build).
+Last updated **2026-11-28**. Read this first when picking the project back up.
+See also `CLAUDE.md` (working in the code) and `DESIGN.md` (the reasoning and
+measurements behind the design).
 
 ---
 
 ## Where things stand
 
 The **audio word-muting pipeline works end to end and is verified.** The web app wraps it
-with a library browser, a run queue, and interactive review.
+with a library browser, a run queue, interactive review, VidAngel auto-fetch, VideoSkip
+import, video cuts, review-gated nudity detection and bulk re-runs. It runs in Docker on
+the Unraid server at `http://192.168.50.31:8181`.
 
 The 2022 React app that lived in `src/` was **deleted on 2026-07-27** — it was never part
 of this pipeline. Recover it from git history if its output formats are ever needed:
-`git show <commit-before-deletion>:src/components/FilterUtils.ts`.
+`git show 0bf3f70~1:src/components/FilterUtils.ts`.
 
 ### Verified result (Community S01E02, tag-set 46025)
 
@@ -54,7 +57,7 @@ bucket ±7s  ->  Whisper word-level transcript  ->  match expected word
 | thing | where |
 |---|---|
 | Python venv | `.venv/` (Python 3.12.10) |
-| Whisper | `faster-whisper` 1.2.1, model `small.en`, **CUDA on the RTX 3050 Ti** |
+| Whisper | `faster-whisper` 1.2.1, model `small.en`, CUDA (laptop: RTX 3050 Ti; server: GTX 1070/1080) |
 | ffmpeg/ffprobe | 8.1.2, `%LOCALAPPDATA%\Microsoft\WinGet\Packages\Gyan.FFmpeg_*\ffmpeg-8.1.2-full_build\bin` |
 | test video | `C:\Users\andre\Videos\Community.S01E02.1080p.BluRay.x264-YELLOWBiRD.mkv` |
 | test tag-set | `testdata/tagset-46025.json` |
@@ -70,18 +73,9 @@ scan takes ~67s.
 
 ---
 
-## Code map (`tools/`)
+## Run it (CLI)
 
-| file | role |
-|---|---|
-| `align.py` | ffmpeg/ffprobe wrappers, audio extraction, Whisper word-level transcription, CUDA DLL registration |
-| `locate.py` | bucket → exact boundaries: word matching, energy-based edge refinement, frame snapping |
-| `verify.py` | under/over-mute checking, `tighten()` iteration loop, mute rendering |
-| `scan.py` | full-episode discovery scan, hit dedup, cross-reference against planned mutes |
-| `vidangel.py` | tag-set JSON parsing, ref_id dedup, category allowlist, runtime pre-flight |
-| `run_filter.py` | CLI driver tying it all together; EDL, JSON report, lossless render |
-
-### Run it
+The code map is in `CLAUDE.md`.
 
 ```powershell
 .venv\Scripts\python.exe tools\run_filter.py `
@@ -93,7 +87,8 @@ scan takes ~67s.
     --archive "C:\Users\andre\Videos\unfilteredArchive\Community.S01E02.ORIGINAL.mkv"
 ```
 
-Flags: `--categories damn,hell,ass` (default), `--no-scan`, `--only-enabled`.
+Flags: `--categories damn,hell,ass` (default), `--quality splice|same|lossless` (default
+`splice`), `--model`, `--no-scan`, `--only-enabled`.
 
 ---
 
@@ -237,6 +232,8 @@ filter run — 5 audio incidents, 3 video cuts, archive, render — in **4m42s**
   `within_roots()` path guard
 - `app/jobs.py` — single-threaded job queue; one GPU job at a time
 - `app/main.py` — API + basic auth middleware
+- `app/autofetch.py`, `app/vidangel_client.py` — match a title to a VidAngel work and fetch
+  its tag-set
 - `app/static/`, `app/templates/` — the UI
 
 **Auth**: off unless `FILTER_PASSWORD` is set. **Set it whenever the app is reachable
@@ -258,8 +255,19 @@ precisely), an explicit mute range, or a video cut with optional scene snapping.
   (driver nvenc API 13.0 vs. required 13.1), while `h264_qsv` works at **6.62x realtime**.
   The deployment target is Unraid with a **GTX 1070/1080** — NVENC is tried first there and
   QSV is absent. Do not re-tune this order for whichever machine is in front of you.
-- Software fallback is `libx264 -preset veryfast -crf 18` (2.35x realtime). Anything
+- **Probe at the source's real pixel format.** An 8-bit probe passed on Pascal, then the
+  10-bit HEVC render silently fell back to a 0.31x-realtime software encode.
+  `render._encoder_works()` takes the source `pix_fmt`, and HEVC sources try `hevc_nvenc`
+  first.
+- Software fallback is `veryfast -crf 18`: libx264 (10-bit for 10-bit HEVC sources),
+  or libx265 for 8-bit HEVC. Anything
   slower than `medium` is unusable: `slow` measured **0.47x realtime**, ~45 min/episode.
+- **Keep audio metadata.** Rebuilt audio tracks lose their `language` tags and `default`
+  disposition, and players then report "no audio" even though it decodes fine.
+  `render.py` restores both per stream. An audit in 2026-08 found 82 of 100 filtered files
+  damaged this way (Opus re-encoded to FLAC, tags lost). The fix is `30a199f`.
+- **Interleave the spliced remux strictly** (`-max_interleave_delta 0`). Otherwise the
+  file decodes fine but players buffer forever.
 - **Every audio track is filtered.** Real files have many: Joker 7, Lord of War 4,
   Apocalypse Now 2. Mapping only `a:0` would leave a selectable *unfiltered* track. Codec
   options are per-stream, or a single `-c:a` converts an AC3 commentary track to DTS.
@@ -267,31 +275,26 @@ precisely), an explicit mute range, or a video cut with optional scene snapping.
   `display` rule at equal specificity *after* `.hidden` will win — `.hidden` is
   `!important` for exactly that reason.
 
-## Next session — requested by the user (2026-07-27)
+## Done since 2026-07-27
 
-1. **Auto-pull VidAngel filters.** The pieces exist and are verified (search → resolve →
-   fetch, see `app/vidangel_client.py`); what is missing is doing it *without being asked*
-   — on library scan, or when a title is opened, match it to a work and fetch the
-   matching tag-set automatically. Needs a title-matching heuristic better than the
-   current `_looks_like`, and a decision about which offering to fetch when several exist
-   (probably all of them: the offset estimator makes the choice unimportant, and runtimes
-   let the UI show which is closest).
-2. **Link to videoskip.com** from the UI, for manually grabbing a filter when VidAngel has
-   nothing. The parser and upload path already work; this is a convenience link plus
-   guidance, ideally pre-filled with the title being filtered.
-3. **Tailscale.** Blocked on the user: the winget install stalls on a UAC prompt this
-   session cannot click, and login is interactive. Once installed, rebind the server from
-   `127.0.0.1` to `0.0.0.0` and keep basic auth on. Also wants it on the Unraid server.
-   The Cloudflare quick tunnel is the stopgap and it dies every few hours.
-4. **Filter popup adjustments** — user has specific changes in mind, unspecified. Ask
-   before redesigning.
+- **VidAngel auto-fetch** (`app/autofetch.py`): matches titles to works with
+  `titleparse` and fetches the tag-set, holding low-confidence matches as "check…".
+- **VideoSkip**: the filter dialog links to VideoSkip Exchange and accepts a filter file.
+- **Timeline offset from a credits marker**: a manual offset in the filter dialog,
+  for when the audio estimate fails (see below).
+- **Cancelling a running job** (`POST /api/runs/{id}/cancel`): the render writes to a
+  `.partial` file, so the library copy is never damaged.
+- **Bulk re-run**: tick several titles and re-filter each one with its last settings.
 
 ## Not done / next up
 
-- **The Docker image has never been built or run.** GPU passthrough on Unraid is
-  unverified; `/api/health` reports which device Whisper actually got.
-- **Only ever run on one episode** (Community S01E02). Behaviour across titles with
-  different audio characteristics is unmeasured.
+- **Carried over from 2026-07-27; current status unknown:** remote access over
+  Tailscale (the stopgap was a Cloudflare quick tunnel), and changes to the filter dialog
+  that the user had in mind but never specified. Ask before redesigning the dialog.
+- **Nudity ranges cannot be approved from the UI.** The scan stores them under
+  `nudity.pending_review` in the run report, but the review screen only shows word hits.
+  The only way to approve one is `POST /api/review` with `word: "__nudity__"`, then
+  re-run. `/api/frame` already serves the still frame a review screen would need.
 - **Wrong-cut sources are handled** — `tools/offset.py` estimates the source-to-file offset
   from the scan and was verified exact to 0.0000s up to +250s, with a −45s shifted tag-set
   locating 5/5 through the full pipeline. The old `offsets.txt` notes were stale guesses
@@ -314,14 +317,14 @@ precisely), an explicit mute range, or a video cut with optional scene snapping.
   filtered file with no archive.
 - **`model="small.en"` is unvalidated as a choice** — `medium.en` may improve recall on
   the harder cases and fits in 4 GB VRAM. Untested.
-- **Test coverage is one file** (`tests/test_matcher.py`, 62 cases). The pipeline,
-  splice, and API have no automated tests; validation has been manual scripts.
+- **Test coverage is thin**: five files in `tests/` (matcher, title parsing, VideoSkip,
+  render shift, hallucination floor), and pytest is not installed in `.venv`. Splice,
+  the job pipeline and the API have no automated tests.
 - **The default word list is broad** (19 words incl. `god`, `douche`), so scans surface
   more for review than the damn/hell/ass test scope did. Prune in the Word list tab.
 - **Interactive review applies on the *next* run.** Decisions are stored, not applied
   retroactively — a re-run is needed to act on them.
 - **Duplicate titles are not detected.** The Godfather appears twice in the library
   (24.92 GB and 87.46 GB, presumably one already filtered by hand) and the UI cannot tell
-  them apart.
-- **A running job cannot be cancelled**, only a queued one — ffmpeg/Whisper are mid-write
-  and killing them risks a partial file beside a real library file.
+  them apart. The library scan deliberately leaves ambiguous duplicates alone when
+  relinking moved files.

@@ -12,7 +12,7 @@ files, for a Plex library on Unraid. Deployed as a Docker container with GPU pas
 The 2022 Create React App that used to live in `src/` was **deleted on 2026-07-27**. It
 converted pasted filter JSON into VideoSkip/EDL text and was never part of this pipeline.
 Its output formats live on in `tools/render.py` and the VideoSkip client. To read it:
-`git show HEAD~1:src/components/FilterUtils.ts`.
+`git show 0bf3f70~1:src/components/FilterUtils.ts`.
 
 ## Repo layout
 
@@ -26,7 +26,7 @@ app/                 FastAPI web app
   vidangel_client.py VidAngel API (auth is `Token`, not Bearer)
   videoskip_client.py
   titleparse.py      release-filename -> title/year/season/episode
-  static/app.js      the entire front end, one file, no framework
+  static/app.js      the entire front end, one file, no framework (+ app.css)
   templates/index.html
 tools/               the filtering pipeline, importable and CLI-runnable
 tests/               pytest; NOT installed in .venv, so they do not run locally as-is
@@ -84,6 +84,15 @@ behaviour.
    real inference to check.
 7. **Category matching is by key, not display string.** Upstream wording changes must not
    silently drop a category.
+8. **The render must carry audio metadata across.** Rebuilt audio tracks come out with no
+   `language` tags and no `default` disposition, so players report the audio as missing.
+   `render.py` restores them per stream. Naming any per-stream `-map_metadata` drops
+   every stream you did not name.
+9. **The spliced remux must interleave strictly** (`-max_interleave_delta 0`). Without
+   it the file decodes cleanly but players buffer forever.
+10. **Encoder probes must use the source's pixel format.** An 8-bit probe passes on
+    Pascal, then the 10-bit HEVC render silently fell back to a 0.31x-realtime
+    software encode. `_encoder_works()` takes the real `pix_fmt`.
 
 ## Conventions
 
