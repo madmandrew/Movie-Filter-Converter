@@ -52,6 +52,29 @@ lossy DTS core, and one audio stream cannot change codec mid-file.
 and nothing can rebuild the objects. For those titles the choice is a filtered 7.1 track
 or an unfiltered one with Atmos.
 
+## Nudity filter
+
+Off by default. Tick **Scan video for nudity** when starting a run, optionally limited
+to a time window.
+
+1. **Detect.** Frames are sampled at 1 fps and classified by NudeNet. Only exposed-nudity
+   classes count; benign ones (feet, belly, armpits, anything covered) are ignored, so
+   beach and gym scenes are not flagged. Hits under 0.35 confidence are dropped, and
+   hits within 3 s of each other are merged into a range. A range needs at least two hits,
+   which rejects one-frame false alarms.
+2. **Review.** Detected ranges are never cut automatically. Each one is listed under
+   `nudity.pending_review` in the run report until it gets a cut or skip decision, and the
+   decision is remembered for that title. The web UI has no review screen for these yet:
+   approve a range with `POST /api/review` (`word: "__nudity__"`, `action: "mute"` to cut,
+   `"skip"` to keep), then re-run the title.
+3. **Cut.** Approved ranges are padded and snapped outward to the nearest shot boundaries,
+   so the whole scene goes rather than a fragment of it. Sampling reports a scene as
+   starting later than it really does, so the pad is `(min_hits + 2) / fps` (4 s at the
+   defaults). The ranges are then removed from the video and audio in the same render
+   pass as the mutes.
+4. **Verify.** The rendered file is re-scanned at 4 fps around each join. If anything is
+   still detected there, the run reports it as not clean.
+
 ## Running it
 
 ```bash
